@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>MoE Lab — Interactive Mixture-of-Experts Training Visualizer</title>
+<meta name="description" content="Train a sparse-gated Mixture-of-Experts classifier live in your browser. Watch router decisions, expert specialization, load balancing, and dead experts in real time." />
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tensorflow/4.17.0/tf.min.js"></script>
+<style>
+:root{
+  --bg:#0a0e1a; --panel:#111828; --panel2:#0f1522; --ink:#e6edf7; --dim:#8b98b3;
+  --acc:#7cf7c4; --acc2:#8ab4ff; --warn:#ffb37c; --bad:#ff7c9d; --line:#1f2a3f;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,Inter,Segoe UI,Roboto,sans-serif;font-size:14px}
+a{color:var(--acc2)}
+header{padding:18px 24px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+header h1{margin:0;font-size:18px;font-weight:700;letter-spacing:.2px}
+header h1 .dot{color:var(--acc)}
+header .sub{color:var(--dim);font-size:12px;margin-top:3px}
+header .gh{font-size:12px;color:var(--dim);text-decoration:none;border:1px solid var(--line);padding:6px 10px;border-radius:6px}
+main{display:grid;grid-template-columns:300px 1fr 340px;gap:14px;padding:14px;min-height:calc(100vh - 72px)}
+@media (max-width:1100px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+.panel h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--dim);margin:0 0 10px 0;font-weight:600}
+.row{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+label{font-size:12px;color:var(--dim);display:flex;flex-direction:column;gap:4px;flex:1;min-width:110px}
+select,input[type=number],input[type=range]{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:13px;width:100%}
+button{background:var(--acc);color:#04110a;border:none;border-radius:6px;padding:8px 12px;font-weight:700;cursor:pointer;font-size:13px}
+button.sec{background:var(--panel2);color:var(--ink);border:1px solid var(--line);font-weight:500}
+button:disabled{opacity:.5;cursor:not-allowed}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+canvas{background:var(--panel2);border:1px solid var(--line);border-radius:8px;width:100%;display:block}
+.stats{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--dim);line-height:1.8}
+.stats b{color:var(--ink)}
+.expert-row{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:12px}
+.bar{flex:1;height:10px;background:var(--panel2);border-radius:5px;overflow:hidden;border:1px solid var(--line)}
+.bar>div{height:100%;transition:width .25s}
+.lg{display:flex;gap:12px;font-size:11px;color:var(--dim);flex-wrap:wrap;margin-top:6px}
+.lg span{display:inline-flex;align-items:center;gap:4px}
+.sw{width:10px;height:10px;border-radius:2px;display:inline-block}
+.tabs{display:flex;gap:4px;margin-bottom:10px;border-bottom:1px solid var(--line)}
+.tab{padding:6px 10px;font-size:12px;color:var(--dim);cursor:pointer;border-bottom:2px solid transparent}
+.tab.active{color:var(--ink);border-color:var(--acc)}
+.tab-panel{display:none}
+.tab-panel.active{display:block}
+.help{font-size:11px;color:var(--dim);line-height:1.55;margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+.badge{display:inline-block;background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:1px 6px;font-size:10px;color:var(--dim);margin-right:4px}
+.kpi{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.kpi .cell{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px}
+.kpi .cell .k{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:1px}
+.kpi .cell .v{font-size:16px;font-weight:700;font-family:ui-monospace,monospace;margin-top:2px}
+footer{padding:14px 24px;color:var(--dim);font-size:11px;text-align:center;border-top:1px solid var(--line)}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>MoE Lab <span class="dot">●</span></h1>
+    <div class="sub">Interactive sparse-gated Mixture-of-Experts training — live in your browser</div>
+  </div>
+  <a class="gh" href="https://github.com/middesurya" target="_blank" rel="noopener">github.com/middesurya</a>
+</header>
+
+<main>
+  <!-- LEFT: Controls -->
+  <section class="panel">
+    <h2>Configuration</h2>
+    <div class="row">
+      <label>Dataset
+        <select id="dataset">
+          <option value="spirals">Spirals (3 classes)</option>
+          <option value="moons">Moons (2 classes)</option>
+          <option value="circles">Circles (3 classes)</option>
+          <option value="checker">Checkerboard (2 classes)</option>
+          <option value="gaussians">8 Gaussians (4 classes)</option>
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <label>Experts (E)
+        <input id="nExperts" type="number" min="2" max="12" value="6" />
+      </label>
+      <label>Top-k
+        <input id="topK" type="number" min="1" max="4" value="2" />
+      </label>
+    </div>
+    <div class="row">
+      <label>Hidden dim
+        <input id="hidden" type="number" min="4" max="64" value="16" />
+      </label>
+      <label>Learning rate
+        <input id="lr" type="number" step="0.001" min="0.001" max="0.5" value="0.03" />
+      </label>
+    </div>
+    <div class="row">
+      <label>Load-balance α <span id="lbVal" style="color:var(--acc)">0.10</span>
+        <input id="lb" type="range" min="0" max="0.5" step="0.01" value="0.1" />
+      </label>
+    </div>
+    <div class="row">
+      <label>Router noise <span id="noiseVal" style="color:var(--acc)">0.00</span>
+        <input id="noise" type="range" min="0" max="1" step="0.05" value="0" />
+      </label>
+    </div>
+    <div class="row">
+      <button id="train">Train</button>
+      <button id="pause" class="sec" disabled>Pause</button>
+      <button id="reset" class="sec">Reset</button>
+    </div>
+    <div class="row">
+      <label style="flex:0 0 100%">Ablate expert (click below)</label>
+    </div>
+    <div id="ablate"></div>
+    <div class="help">
+      <b style="color:var(--ink)">What is MoE?</b> Instead of every input flowing through one big network, a small <i>router</i> learns to send each input to the <b>top-k</b> of <b>E</b> expert sub-networks. This gives scale without proportional compute — the trick powering Mixtral, DeepSeek-V3, and Grok-1. This lab trains a tiny sparse-gated MoE classifier on 2D toy data so you can <b>see</b> routing decisions, expert specialization, load balance, and dead experts as they emerge.
+    </div>
+  </section>
+
+  <!-- MIDDLE: Main canvas -->
+  <section class="panel">
+    <div class="tabs">
+      <div class="tab active" data-tab="routing">Routing map</div>
+      <div class="tab" data-tab="experts">Expert boundaries</div>
+      <div class="tab" data-tab="loss">Loss &amp; balance</div>
+    </div>
+
+    <div class="tab-panel active" id="tab-routing">
+      <canvas id="cvRoute" width="520" height="520"></canvas>
+      <div class="lg" id="legendRoute"></div>
+      <div class="help">Each pixel is colored by <b>which expert the router picks first (argmax of top-k)</b>. Dots are training samples. Watch how the input space gets carved into expert territories as training progresses.</div>
+    </div>
+
+    <div class="tab-panel" id="tab-experts">
+      <canvas id="cvExperts" width="520" height="520"></canvas>
+      <div class="help">Per-expert <b>decision boundary</b>. Each sub-grid shows what class <i>that expert alone</i> would predict across the plane. Specialized experts look sharp; unused (“dead”) experts look flat / chaotic.</div>
+    </div>
+
+    <div class="tab-panel" id="tab-loss">
+      <canvas id="cvLoss" width="520" height="260"></canvas>
+      <canvas id="cvBalance" width="520" height="200" style="margin-top:10px"></canvas>
+      <div class="help">Top: <b>total</b>, <b>CE</b>, and <b>load-balance</b> losses. Bottom: <b>fraction of tokens</b> routed to each expert vs. the uniform ideal. A well-trained MoE keeps experts near the dashed uniform line.</div>
+    </div>
+  </section>
+
+  <!-- RIGHT: Metrics -->
+  <section class="panel">
+    <h2>Live metrics</h2>
+    <div class="kpi">
+      <div class="cell"><div class="k">Step</div><div class="v" id="mStep">0</div></div>
+      <div class="cell"><div class="k">Accuracy</div><div class="v" id="mAcc">—</div></div>
+      <div class="cell"><div class="k">CE loss</div><div class="v" id="mCE">—</div></div>
+      <div class="cell"><div class="k">LB loss</div><div class="v" id="mLB">—</div></div>
+      <div class="cell"><div class="k">Active experts</div><div class="v" id="mAlive">—</div></div>
+      <div class="cell"><div class="k">Entropy</div><div class="v" id="mEnt">—</div></div>
+    </div>
+
+    <h2 style="margin-top:14px">Expert utilization</h2>
+    <div id="utilList"></div>
+
+    <h2 style="margin-top:14px">About</h2>
+    <div class="help" style="border:0;padding:0;margin:0">
+      <span class="badge">TF.js</span><span class="badge">WebGL</span><span class="badge">no-server</span><br/><br/>
+      Built with a differentiable <b>noisy top-k router</b> (Shazeer et al., 2017) and an <b>auxiliary load-balancing loss</b> (Fedus et al., Switch Transformer). All training runs locally in your browser — nothing leaves your machine.
+    </div>
+  </section>
+</main>
+
+<footer>
+  MoE Lab · Part of the daily-webapp series · Built autonomously with Claude Code · MIT
+</footer>
+
+<script>
+// ============================================================
+// MoE Lab — all logic inline. No fetch. No storage APIs.
+// ============================================================
+(function(){
+'use strict';
+
+const EXPERT_COLORS = [
+  '#7cf7c4','#8ab4ff','#ffb37c','#ff7c9d','#c59cff','#ffe27c',
+  '#7cffe0','#ff9ef2','#9dff7c','#7cb5ff','#ffca7c','#d67cff'
+];
+const CLASS_COLORS = ['#7cf7c4','#ffb37c','#8ab4ff','#ff7c9d','#c59cff'];
+
+// ---------- Datasets ----------
+function makeDataset(kind, n){
+  const X=[], Y=[]; let C=2;
+  function push(x,y,c){X.push([x,y]);Y.push(c)}
+  if(kind==='spirals'){
+    C=3;
+    const per=Math.floor(n/C);
+    for(let c=0;c<C;c++){
+      for(let i=0;i<per;i++){
+        const r=i/per*1.1;
+        const t=1.75*i/per*2*Math.PI + c*2*Math.PI/C + (Math.random()-.5)*.25;
+        push(r*Math.sin(t),r*Math.cos(t),c);
+      }
+    }
+  } else if(kind==='moons'){
+    C=2; const per=Math.floor(n/2);
+    for(let i=0;i<per;i++){
+      const t=Math.PI*i/per;
+      push(Math.cos(t)+(Math.random()-.5)*.12, Math.sin(t)+(Math.random()-.5)*.12, 0);
+      push(1-Math.cos(t)+(Math.random()-.5)*.12, -Math.sin(t)+.4+(Math.random()-.5)*.12, 1);
+    }
+  } else if(kind==='circles'){
+    C=3;
+    for(let c=0;c<C;c++){
+      const per=Math.floor(n/C);
+      const r=0.3+c*0.35;
+      for(let i=0;i<per;i++){
+        const t=Math.random()*2*Math.PI;
+        push(r*Math.cos(t)+(Math.random()-.5)*.08, r*Math.sin(t)+(Math.random()-.5)*.08, c);
+      }
+    }
+  } else if(kind==='checker'){
+    C=2;
+    for(let i=0;i<n;i++){
+      const x=(Math.random()*2-1)*1.2, y=(Math.random()*2-1)*1.2;
+      const c=((Math.floor((x+1.2)/0.6)+Math.floor((y+1.2)/0.6))%2+2)%2;
+      push(x,y,c);
+    }
+  } else { // gaussians
+    C=4;
+    const centers=[[-0.7,-0.7],[0.7,0.7],[-0.7,0.7],[0.7,-0.7],[0,1],[0,-1],[1,0],[-1,0]];
+    for(let i=0;i<n;i++){
+      const k=Math.floor(Math.random()*centers.length);
+      const [cx,cy]=centers[k];
+      push(cx+(Math.random()-.5)*.25, cy+(Math.random()-.5)*.25, k%C);
+    }
+  }
+  // normalize to [-1,1]
+  let mx=0,my=0,sx=0,sy=0;
+  X.forEach(p=>{mx+=p[0];my+=p[1]});
+  mx/=X.length;my/=X.length;
+  X.forEach(p=>{sx=Math.max(sx,Math.abs(p[0]-mx));sy=Math.max(sy,Math.abs(p[1]-my))});
+  const s=Math.max(sx,sy)||1;
+  const Xn=X.map(p=>[(p[0]-mx)/s*0.9,(p[1]-my)/s*0.9]);
+  return {X:Xn, Y, C};
+}
+
+// ---------- Model: sparse-gated MoE (noisy top-k) ----------
+class MoE {
+  constructor(nIn, nHid, nOut, nExperts, topK){
+    this.nIn=nIn; this.nHid=nHid; this.nOut=nOut; this.E=nExperts; this.k=topK;
+    // each expert is a 2-layer MLP: in->hid->out
+    this.Wg = tf.variable(tf.randomNormal([nIn, nExperts], 0, 0.4));
+    this.bg = tf.variable(tf.zeros([nExperts]));
+    // noise logits (learned, Shazeer 2017)
+    this.Wn = tf.variable(tf.randomNormal([nIn, nExperts], 0, 0.1));
+    // stack experts: [E, nIn, nHid] and [E, nHid, nOut]
+    this.W1 = tf.variable(tf.randomNormal([nExperts, nIn, nHid], 0, 0.35));
+    this.b1 = tf.variable(tf.zeros([nExperts, nHid]));
+    this.W2 = tf.variable(tf.randomNormal([nExperts, nHid, nOut], 0, 0.35));
+    this.b2 = tf.variable(tf.zeros([nExperts, nOut]));
+    this.ablated = new Array(nExperts).fill(false);
+  }
+  params(){return [this.Wg,this.bg,this.Wn,this.W1,this.b1,this.W2,this.b2]}
+  dispose(){this.params().forEach(p=>p.dispose())}
+
+  // forward: returns {logits, gateProbs, topIdx, aux}
+  forward(X, noiseScale){
+    const B=X.shape[0], E=this.E, k=this.k;
+    return tf.tidy(()=>{
+      const rawLogits = X.matMul(this.Wg).add(this.bg); // [B,E]
+      let logits = rawLogits;
+      if(noiseScale>0){
+        const noiseStd = tf.softplus(X.matMul(this.Wn));
+        const noise = tf.randomNormal([B,E]).mul(noiseStd).mul(noiseScale);
+        logits = logits.add(noise);
+      }
+      // apply ablation mask
+      const ablMask = tf.tensor1d(this.ablated.map(v=>v?-1e9:0));
+      logits = logits.add(ablMask);
+
+      // top-k
+      const {values, indices} = tf.topk(logits, k);  // [B,k]
+      // softmax over the top-k values only, zeros elsewhere
+      const topSoft = tf.softmax(values, -1); // [B,k]
+      // scatter back to [B,E]
+      const oneHot = tf.oneHot(indices, E);   // [B,k,E]
+      const gate = oneHot.mul(topSoft.expandDims(-1)).sum(1); // [B,E]
+
+      // expert forward: for each expert compute out [B,nOut]
+      // X:[B,nIn], W1:[E,nIn,nHid] -> [E,B,nHid]
+      const Xexp = X.expandDims(0).tile([E,1,1]); // [E,B,nIn]
+      const h = tf.relu(tf.matMul(Xexp, this.W1).add(this.b1.expandDims(1))); // [E,B,nHid]
+      const o = tf.matMul(h, this.W2).add(this.b2.expandDims(1)); // [E,B,nOut]
+      // weight by gate: gate is [B,E] -> [E,B,1]
+      const gT = gate.transpose().expandDims(-1); // [E,B,1]
+      const weighted = o.mul(gT); // [E,B,nOut]
+      const logitsOut = weighted.sum(0); // [B,nOut]
+
+      // load-balance aux (Switch Transformer): E * sum_i f_i * P_i
+      // f_i = fraction routed (using indices), P_i = mean gate prob over batch
+      const fullSoft = tf.softmax(logits, -1); // [B,E]
+      const Pi = fullSoft.mean(0); // [E]
+      // fraction chosen: count appearances of i in indices / (B*k)
+      const routedOneHot = tf.oneHot(indices, E).sum(1).clipByValue(0,1); // [B,E] did-route
+      const fi = routedOneHot.mean(0); // [E]
+      const lbLoss = fi.mul(Pi).sum().mul(E);
+
+      return {logits: logitsOut, gate, indices, Pi, fi, lbLoss, fullSoft};
+    });
+  }
+}
+
+// ---------- State ----------
+const state = {
+  model: null,
+  opt: null,
+  ds: null,
+  step: 0,
+  running: false,
+  hist: {tot:[], ce:[], lb:[], acc:[]},
+  utilHist: [], // [E][t]
+  cfg: {}
+};
+
+// ---------- DOM ----------
+const $ = id=>document.getElementById(id);
+const cvRoute = $('cvRoute'), ctxR = cvRoute.getContext('2d');
+const cvExperts = $('cvExperts'), ctxE = cvExperts.getContext('2d');
+const cvLoss = $('cvLoss'), ctxL = cvLoss.getContext('2d');
+const cvBal = $('cvBalance'), ctxB = cvBal.getContext('2d');
+
+function readCfg(){
+  return {
+    dataset: $('dataset').value,
+    E: Math.max(2,Math.min(12, +$('nExperts').value|0)),
+    k: Math.max(1,Math.min(4, +$('topK').value|0)),
+    H: Math.max(4,Math.min(64, +$('hidden').value|0)),
+    lr: +$('lr').value,
+    lb: +$('lb').value,
+    noise: +$('noise').value,
+  };
+}
+
+function buildModel(){
+  if(state.model){state.model.dispose()}
+  const cfg = readCfg();
+  state.cfg = cfg;
+  if(cfg.k>cfg.E){cfg.k=cfg.E; $('topK').value=cfg.k}
+  state.ds = makeDataset(cfg.dataset, 360);
+  state.model = new MoE(2, cfg.H, state.ds.C, cfg.E, cfg.k);
+  state.opt = tf.train.adam(cfg.lr);
+  state.step = 0;
+  state.hist = {tot:[], ce:[], lb:[], acc:[]};
+  state.utilHist = Array.from({length:cfg.E}, ()=>[]);
+  buildAblate();
+  buildUtilList();
+  buildLegends();
+  drawAll();
+}
+
+function buildAblate(){
+  const box = $('ablate'); box.innerHTML='';
+  for(let i=0;i<state.cfg.E;i++){
+    const b=document.createElement('button');
+    b.className='sec';
+    b.textContent='E'+i;
+    b.style.borderLeft='3px solid '+EXPERT_COLORS[i];
+    b.style.padding='4px 8px';
+    b.style.marginRight='4px';
+    b.style.marginBottom='4px';
+    b.onclick=()=>{
+      state.model.ablated[i]=!state.model.ablated[i];
+      b.style.opacity=state.model.ablated[i]?0.35:1;
+      b.style.textDecoration=state.model.ablated[i]?'line-through':'none';
+      drawAll();
+    };
+    box.appendChild(b);
+  }
+}
+function buildUtilList(){
+  const box=$('utilList'); box.innerHTML='';
+  for(let i=0;i<state.cfg.E;i++){
+    const row=document.createElement('div');
+    row.className='expert-row';
+    row.innerHTML=`<span class="sw" style="background:${EXPERT_COLORS[i]}"></span>E${i}<div class="bar"><div id="bar${i}" style="background:${EXPERT_COLORS[i]};width:0%"></div></div><span id="bnum${i}" style="font-family:ui-monospace,monospace;color:var(--dim);min-width:42px;text-align:right">0%</span>`;
+    box.appendChild(row);
+  }
+}
+function buildLegends(){
+  const l=$('legendRoute'); l.innerHTML='';
+  for(let i=0;i<state.cfg.E;i++){
+    const s=document.createElement('span');
+    s.innerHTML=`<span class="sw" style="background:${EXPERT_COLORS[i]}"></span>Expert ${i}`;
+    l.appendChild(s);
+  }
+}
+
+// ---------- Training ----------
+async function trainStep(){
+  const {X:Xa, Y:Ya, C} = state.ds;
+  const X = tf.tensor2d(Xa);
+  const Y = tf.tensor1d(Ya,'int32');
+  const Yoh = tf.oneHot(Y, C);
+
+  let ceVal=0, lbVal=0, totVal=0, accVal=0, Pi=null, fi=null;
+  state.opt.minimize(()=>{
+    const out = state.model.forward(X, state.cfg.noise);
+    const logp = tf.logSoftmax(out.logits);
+    const ce = logp.mul(Yoh).sum(1).mean().mul(-1);
+    const lb = out.lbLoss.mul(state.cfg.lb);
+    const tot = ce.add(lb);
+    ceVal = ce.dataSync()[0];
+    lbVal = lb.dataSync()[0];
+    totVal = tot.dataSync()[0];
+    const preds = out.logits.argMax(1);
+    accVal = preds.equal(Y).mean().dataSync()[0];
+    Pi = out.Pi.dataSync();
+    fi = out.fi.dataSync();
+    return tot;
+  }, true);
+
+  X.dispose(); Y.dispose(); Yoh.dispose();
+
+  state.step++;
+  state.hist.tot.push(totVal);
+  state.hist.ce.push(ceVal);
+  state.hist.lb.push(lbVal);
+  state.hist.acc.push(accVal);
+  if(state.hist.tot.length>600){
+    state.hist.tot.shift();state.hist.ce.shift();state.hist.lb.shift();state.hist.acc.shift();
+  }
+  for(let i=0;i<state.cfg.E;i++){
+    state.utilHist[i].push(fi[i]);
+    if(state.utilHist[i].length>600) state.utilHist[i].shift();
+  }
+
+  // metrics
+  $('mStep').textContent=state.step;
+  $('mAcc').textContent=(accVal*100).toFixed(1)+'%';
+  $('mCE').textContent=ceVal.toFixed(3);
+  $('mLB').textContent=lbVal.toFixed(3);
+  const alive = fi.filter(v=>v>0.02).length;
+  $('mAlive').textContent=alive+' / '+state.cfg.E;
+  // routing entropy (avg over batch) using Pi as approx
+  let H=0; for(let i=0;i<state.cfg.E;i++){ if(Pi[i]>1e-9) H-=Pi[i]*Math.log(Pi[i]); }
+  $('mEnt').textContent=H.toFixed(2);
+  // util bars
+  for(let i=0;i<state.cfg.E;i++){
+    const pct=(fi[i]*100);
+    const bar=$('bar'+i); if(bar) bar.style.width=Math.min(100,pct).toFixed(1)+'%';
+    const nu=$('bnum'+i); if(nu) nu.textContent=pct.toFixed(1)+'%';
+  }
+}
+
+// ---------- Drawing ----------
+function toPix(cv,x,y){
+  // input coord [-1.2,1.2]
+  const w=cv.width,h=cv.height;
+  return [(x+1.2)/2.4*w, (1.2-y)/2.4*h];
+}
+function hexToRgb(h){h=h.replace('#','');return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)]}
+function mix(a,b,t){return [a[0]+(b[0]-a[0])*t|0,a[1]+(b[1]-a[1])*t|0,a[2]+(b[2]-a[2])*t|0]}
+
+async function drawRouting(){
+  if(!state.model) return;
+  const N=64;
+  const pts=[];
+  for(let j=0;j<N;j++) for(let i=0;i<N;i++){
+    const x=-1.2+2.4*i/(N-1), y=-1.2+2.4*j/(N-1);
+    pts.push([x,y]);
+  }
+  const X=tf.tensor2d(pts);
+  const out = state.model.forward(X, 0);
+  const idx = out.indices.slice([0,0],[-1,1]).reshape([-1]).dataSync(); // top-1 of top-k
+  X.dispose(); Object.values(out).forEach(t=>t.dispose&&t.dispose());
+  // render
+  const w=cvRoute.width, h=cvRoute.height;
+  const img = ctxR.createImageData(w,h);
+  const cellW=w/N, cellH=h/N;
+  for(let j=0;j<N;j++) for(let i=0;i<N;i++){
+    const e=idx[j*N+i];
+    const [r,g,b]=hexToRgb(EXPERT_COLORS[e%EXPERT_COLORS.length]);
+    // fill block
+    const x0=Math.floor(i*cellW), y0=Math.floor((N-1-j)*cellH);
+    const x1=Math.floor((i+1)*cellW), y1=Math.floor((N-j)*cellH);
+    for(let y=y0;y<y1;y++){
+      for(let x=x0;x<x1;x++){
+        const p=(y*w+x)*4;
+        img.data[p]=r*0.55+15;
+        img.data[p+1]=g*0.55+20;
+        img.data[p+2]=b*0.55+34;
+        img.data[p+3]=255;
+      }
+    }
+  }
+  ctxR.putImageData(img,0,0);
+  // overlay points
+  const {X:Xa,Y:Ya}=state.ds;
+  for(let i=0;i<Xa.length;i++){
+    const [px,py]=toPix(cvRoute,Xa[i][0],Xa[i][1]);
+    ctxR.beginPath();
+    ctxR.arc(px,py,3,0,Math.PI*2);
+    ctxR.fillStyle=CLASS_COLORS[Ya[i]%CLASS_COLORS.length];
+    ctxR.fill();
+    ctxR.strokeStyle='#0008';
+    ctxR.lineWidth=1;
+    ctxR.stroke();
+  }
+}
+
+async function drawExperts(){
+  if(!state.model) return;
+  const cfg=state.cfg;
+  const cols = Math.ceil(Math.sqrt(cfg.E));
+  const rows = Math.ceil(cfg.E/cols);
+  const W=cvExperts.width, H=cvExperts.height;
+  ctxE.fillStyle='#0f1522'; ctxE.fillRect(0,0,W,H);
+  const cellW=W/cols, cellH=H/rows;
+  const N=28;
+  const pts=[];
+  for(let j=0;j<N;j++) for(let i=0;i<N;i++){
+    const x=-1.2+2.4*i/(N-1), y=-1.2+2.4*j/(N-1);
+    pts.push([x,y]);
+  }
+  const Xt=tf.tensor2d(pts);
+  // compute each expert's solo prediction
+  const E=cfg.E;
+  const Xexp = Xt.expandDims(0).tile([E,1,1]);
+  const h = tf.relu(tf.matMul(Xexp, state.model.W1).add(state.model.b1.expandDims(1)));
+  const o = tf.matMul(h, state.model.W2).add(state.model.b2.expandDims(1)); // [E,N*N,C]
+  const preds = o.argMax(-1).dataSync(); // [E*N*N]
+  Xt.dispose();Xexp.dispose();h.dispose();o.dispose();
+
+  for(let e=0;e<E;e++){
+    const cx=(e%cols)*cellW, cy=Math.floor(e/cols)*cellH;
+    // background
+    ctxE.fillStyle='#0a0e1a';
+    ctxE.fillRect(cx+2,cy+2,cellW-4,cellH-4);
+    // cells
+    const cw=(cellW-6)/N, ch=(cellH-20)/N;
+    for(let j=0;j<N;j++) for(let i=0;i<N;i++){
+      const c=preds[e*N*N + j*N + i];
+      const col=CLASS_COLORS[c%CLASS_COLORS.length];
+      ctxE.fillStyle=col+'55';
+      ctxE.fillRect(cx+3+i*cw, cy+18+(N-1-j)*ch, cw+0.5, ch+0.5);
+    }
+    // label
+    ctxE.fillStyle=EXPERT_COLORS[e];
+    ctxE.fillRect(cx+3,cy+3,10,10);
+    ctxE.fillStyle='#e6edf7';
+    ctxE.font='11px ui-monospace,monospace';
+    ctxE.fillText('E'+e+(state.model.ablated[e]?' (off)':''), cx+18, cy+13);
+    if(state.model.ablated[e]){
+      ctxE.strokeStyle='#ff7c9d';
+      ctxE.lineWidth=1;
+      ctxE.strokeRect(cx+2,cy+2,cellW-4,cellH-4);
+    }
+  }
+}
+
+function drawLoss(){
+  const w=cvLoss.width,h=cvLoss.height;
+  ctxL.fillStyle='#0f1522'; ctxL.fillRect(0,0,w,h);
+  ctxL.strokeStyle='#1f2a3f'; ctxL.lineWidth=1;
+  for(let i=0;i<5;i++){const y=h-10-i*(h-30)/4; ctxL.beginPath();ctxL.moveTo(30,y);ctxL.lineTo(w-10,y);ctxL.stroke()}
+  const series=[
+    {d:state.hist.tot, c:'#e6edf7', name:'total'},
+    {d:state.hist.ce, c:'#7cf7c4', name:'CE'},
+    {d:state.hist.lb, c:'#ffb37c', name:'LB'},
+  ];
+  let maxV=0.01;
+  series.forEach(s=>s.d.forEach(v=>{if(v>maxV)maxV=v}));
+  series.forEach(s=>{
+    ctxL.strokeStyle=s.c; ctxL.lineWidth=1.5; ctxL.beginPath();
+    s.d.forEach((v,i)=>{
+      const x=30+(w-40)*i/Math.max(1,s.d.length-1);
+      const y=h-10-(v/maxV)*(h-30);
+      if(i===0) ctxL.moveTo(x,y); else ctxL.lineTo(x,y);
+    });
+    ctxL.stroke();
+  });
+  // legend
+  ctxL.font='11px ui-monospace,monospace';
+  let lx=35;
+  series.forEach(s=>{
+    ctxL.fillStyle=s.c; ctxL.fillRect(lx,8,10,10);
+    ctxL.fillStyle='#8b98b3'; ctxL.fillText(s.name, lx+14,17);
+    lx+=70;
+  });
+  ctxL.fillStyle='#8b98b3';
+  ctxL.fillText('max '+maxV.toFixed(2), w-90, 17);
+}
+
+function drawBalance(){
+  const w=cvBal.width,h=cvBal.height;
+  ctxB.fillStyle='#0f1522'; ctxB.fillRect(0,0,w,h);
+  const E=state.cfg.E;
+  const uniform=1/E;
+  // uniform line
+  ctxB.strokeStyle='#3b4a66'; ctxB.setLineDash([4,4]);
+  const yU=h-10 - uniform*(h-30)*2;
+  ctxB.beginPath(); ctxB.moveTo(30,yU); ctxB.lineTo(w-10,yU); ctxB.stroke();
+  ctxB.setLineDash([]);
+  ctxB.fillStyle='#3b4a66'; ctxB.font='10px ui-monospace,monospace';
+  ctxB.fillText('uniform', w-60, yU-2);
+  // each expert line (cap at 0.5)
+  for(let e=0;e<E;e++){
+    const d=state.utilHist[e]||[];
+    ctxB.strokeStyle=EXPERT_COLORS[e]; ctxB.lineWidth=1.3; ctxB.beginPath();
+    d.forEach((v,i)=>{
+      const x=30+(w-40)*i/Math.max(1,d.length-1);
+      const y=h-10-Math.min(v,0.5)*(h-30)*2;
+      if(i===0) ctxB.moveTo(x,y); else ctxB.lineTo(x,y);
+    });
+    ctxB.stroke();
+  }
+  ctxB.fillStyle='#8b98b3';
+  ctxB.fillText('expert routing fraction over time', 35, 14);
+}
+
+async function drawAll(){
+  await drawRouting();
+  await drawExperts();
+  drawLoss();
+  drawBalance();
+}
+
+// ---------- Train loop ----------
+async function loop(){
+  if(!state.running) return;
+  await trainStep();
+  if(state.step%4===0){ await drawAll(); }
+  await tf.nextFrame();
+  requestAnimationFrame(loop);
+}
+
+// ---------- Events ----------
+document.querySelectorAll('.tab').forEach(t=>{
+  t.addEventListener('click',()=>{
+    document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(x=>x.classList.remove('active'));
+    t.classList.add('active');
+    document.getElementById('tab-'+t.dataset.tab).classList.add('active');
+    drawAll();
+  });
+});
+$('train').addEventListener('click',()=>{
+  if(!state.model) buildModel();
+  state.running=true;
+  $('train').disabled=true; $('pause').disabled=false;
+  loop();
+});
+$('pause').addEventListener('click',()=>{
+  state.running=false;
+  $('train').disabled=false; $('pause').disabled=true;
+});
+$('reset').addEventListener('click',()=>{
+  state.running=false;
+  $('train').disabled=false; $('pause').disabled=true;
+  buildModel();
+});
+['dataset','nExperts','topK','hidden','lr'].forEach(id=>{
+  $(id).addEventListener('change',()=>{ state.running=false; $('train').disabled=false; $('pause').disabled=true; buildModel(); });
+});
+$('lb').addEventListener('input',e=>{$('lbVal').textContent=(+e.target.value).toFixed(2); state.cfg.lb=+e.target.value});
+$('noise').addEventListener('input',e=>{$('noiseVal').textContent=(+e.target.value).toFixed(2); state.cfg.noise=+e.target.value});
+
+// ---------- Boot ----------
+window.addEventListener('load', async ()=>{
+  await tf.ready();
+  try{ tf.setBackend('webgl'); await tf.ready(); }catch(e){}
+  buildModel();
+});
+
+})();
+</script>
+</body>
+</html>
